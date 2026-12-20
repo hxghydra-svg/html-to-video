@@ -72,7 +72,7 @@ input[type=checkbox]{width:19px;height:19px;accent-color:var(--ac)}
  <div class="two"><label>Template<select id="htmlTpl"></select></label><label>Buka file (bisa banyak)<span class="btn2" onclick="htmlFile.click()">📄 Pilih .html</span></label></div>
  <input id="htmlFile" type="file" accept=".html,.htm,.txt" multiple hidden>
  <div id="batchBox" hidden></div>
- <label style="flex:1;min-height:0">Kode HTML / CSS / JS<textarea id="htmlCode" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea></label>
+ <label style="flex:1;min-height:0">Kode HTML / CSS / JS<textarea id="htmlCode" placeholder="Tempel kode HTML / CSS / JS di sini…" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea></label>
  <p class="note">Batch: pilih banyak file, atau tempel banyak kode dipisah satu baris <code>____</code> (lihat template Batch). Judul video diambil dari &lt;title&gt;. Untuk JS, definisikan <code>window.__setTime(t)</code>.</p>
 </div>
 <div class="grp" id="gB">
@@ -2142,7 +2142,7 @@ const TPL=Object.assign({
 TPL['Batch · 3 video (format)']='1. <html><head><title>Pulse Circle</title><style>html{height:100%;background:#0f172a;overflow:hidden}body{margin:0;height:100%;display:grid;place-items:center}div{width:30vmin;height:30vmin;border-radius:50%;background:#38bdf8;animation:p 5s ease-in-out infinite}@keyframes p{0%,100%{transform:scale(1)}50%{transform:scale(1.6)}}</style></head><body><div></div></body></html>\n____________\n2. <html><head><title>Spin Square</title><style>html{height:100%;background:#1e1b4b;overflow:hidden}body{margin:0;height:100%;display:grid;place-items:center}div{width:28vmin;height:28vmin;background:#a78bfa;animation:s 10s linear infinite}@keyframes s{to{transform:rotate(360deg)}}</style></head><body><div></div></body></html>\n____________\n3. <html><head><title>Slide Bars</title><style>html{height:100%;background:#052e16;overflow:hidden}body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;gap:3vmin}i{width:6vmin;height:40vmin;background:#4ade80;animation:b 5s ease-in-out infinite}i:nth-child(2){animation-delay:-1s}i:nth-child(3){animation-delay:-2s}@keyframes b{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}</style></head><body><i></i><i></i><i></i></body></html>';
 
 const htmlCode=$('htmlCode'),htmlTpl=$('htmlTpl'),stage=$('stage');
-htmlTpl.innerHTML=Object.keys(TPL).map(k=>`<option>${k}</option>`).join('');htmlCode.value=TPL['Title Reveal'];
+htmlTpl.innerHTML='<option value="">— Pilih template —</option>'+Object.keys(TPL).map(k=>`<option>${k}</option>`).join('');htmlCode.value='';
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const safe=s=>String(s||'video').trim().replace(/\.[^.]+$/,'').replace(/[^a-zA-Z0-9._-]/g,'-').replace(/-+/g,'-').replace(/^[-.]+|[-.]+$/g,'')||'video';
 const fmt=s=>{s=Math.max(0,Math.round(s||0));return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
@@ -2165,7 +2165,7 @@ function drawBatch(){const N=batch.items.length,dn=batch.items.filter(i=>i.statu
 function syncPasteBatch(){if(batch.active||batch.source==='files')return;const b=parseBlocks(htmlCode.value);
  if(b.length>1){batch.items=b;batch.source='paste'}else if(batch.source==='paste'){batch.items=[];batch.source=null}drawBatch()}
 htmlCode.addEventListener('input',()=>{clearTimeout(htmlCode._b);htmlCode._b=setTimeout(syncPasteBatch,350)});
-htmlTpl.onchange=()=>{htmlCode.value=TPL[htmlTpl.value];if(batch.source==='files'){batch.items=[];batch.source=null}preview();syncPasteBatch()};
+htmlTpl.onchange=()=>{htmlCode.value=TPL[htmlTpl.value]||'';if(batch.source==='files'){batch.items=[];batch.source=null}preview();syncPasteBatch()};
 $('htmlFile').onchange=async e=>{const fs=[...e.target.files].filter(f=>/\.(html?|txt)$/i.test(f.name));e.target.value='';if(!fs.length||batch.active)return;
  if(fs.length===1){batch.items=[];batch.source=null;htmlCode.value=await fs[0].text();$('filename').value=fs[0].name.replace(/\.[^.]+$/,'')||'video';drawBatch();preview();syncPasteBatch();return}
  fs.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
@@ -2183,7 +2183,8 @@ function preview(){
  let v=stage.querySelector('#vig');if(!v){v=document.createElement('div');v.id='vig';stage.appendChild(v)}
  v.style.background=[f.vignette>0?'radial-gradient(ellipse at center,transparent '+Math.round(75-f.vignette*40)+'%,rgba(0,0,0,'+(.35+f.vignette*.6)+') 100%)':'',f.scan?'repeating-linear-gradient(0deg,rgba(0,0,0,.3) 0 1px,transparent 1px 4px)':''].filter(Boolean).join(',')||'none';
  const D=Math.max(1,n('duration')||5);
- const code=firstBlock()+'<script>'+FXSRC.replace(/<\/script/gi,'<\\/script')+';(()=>{VMFX.install('+JSON.stringify(cfg())+','+D+');const s=performance.now(),L=()=>{const t=((performance.now()-s)/1000)%'+D+';document.getAnimations().forEach(a=>{a.pause();a.currentTime=t*1000});if(typeof window.__setTime==="function")window.__setTime(t);window.__vmFx&&window.__vmFx(t);requestAnimationFrame(L)};L()})()<\/script>';
+ const EMPTY='<body style="margin:0;height:100vh;background:#0b0d12;color:#8a93a6;display:grid;place-items:center;font:3vmin system-ui;text-align:center">Tempel kode HTML<br>di kolom sebelah</body>';
+ const code=(htmlCode.value.trim()?firstBlock():EMPTY)+'<script>'+FXSRC.replace(/<\/script/gi,'<\\/script')+';(()=>{VMFX.install('+JSON.stringify(cfg())+','+D+');const s=performance.now(),L=()=>{const t=((performance.now()-s)/1000)%'+D+';document.getAnimations().forEach(a=>{a.pause();a.currentTime=t*1000});if(typeof window.__setTime==="function")window.__setTime(t);window.__vmFx&&window.__vmFx(t);requestAnimationFrame(L)};L()})()<\/script>';
  if(fr.dataset.src!==code){fr.dataset.src=code;fr.srcdoc=code}}
 document.querySelectorAll('input[type=range]').forEach(r=>{const o=r.previousElementSibling.querySelector('output'),u=()=>o&&(o.textContent=r.value);r.addEventListener('input',u);u()});
 document.querySelectorAll('input,select,textarea').forEach(x=>x.addEventListener('input',()=>{clearTimeout(preview._t);preview._t=setTimeout(preview,250)}));
