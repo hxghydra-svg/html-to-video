@@ -112,7 +112,8 @@ input[type=checkbox]{width:19px;height:19px;accent-color:var(--ac)}
  <label>Kualitas<select id="quality"><option value="0.07">Hemat (file kecil)</option><option value="0.12">Seimbang</option><option value="0.2" selected>Tinggi</option><option value="0.35">Maksimal</option></select></label>
  <label>Nama file<input id="filename" type="text" value="video" autocapitalize="off"></label>
  <label class="ck"><input id="auto" type="checkbox" checked>Simpan otomatis ke folder Download</label>
- <p class="note">Render berjalan di perangkat ini. Biarkan tab tetap terbuka dan layar menyala sampai selesai. Di batch, Chrome mungkin meminta izin sekali untuk mengunduh banyak file: pilih Izinkan.</p>
+ <label class="ck"><input id="keepalive" type="checkbox" checked>Jaga tetap berjalan di latar belakang</label>
+ <p class="note">Render berjalan di perangkat ini. Biarkan tab tetap terbuka dan perangkat tidak tidur sampai selesai. Di Mac, untuk batch panjang jalankan <code>caffeinate -d</code> di Terminal. Persen progres juga tampil di judul tab. Di batch, Chrome mungkin meminta izin sekali untuk mengunduh banyak file: pilih Izinkan.</p>
 </div>
   </div>
   <div id="bar"><button id="go">▶  RENDER VIDEO</button><div id="prog"><div id="fill"></div><div id="ptxt"><span id="pt">0%</span><span id="pr"></span><button id="cx">BATAL</button></div></div></div>
@@ -1995,13 +1996,16 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
 const VT=`(()=>{let now=0,next=0,q=[],id=0;const STEP=1000/60,base=Date.now();window.requestAnimationFrame=cb=>{q.push([++id,cb]);return id};window.cancelAnimationFrame=i=>{q=q.filter(x=>x[0]!==i)};performance.now=()=>now;Date.now=()=>base+now;window.__vtAdvance=target=>{while(next<=target+1e-6){now=next;const c=q;q=[];c.forEach(x=>{try{x[1](now)}catch(e){console.error(e)}});next+=STEP}now=target}})()`;
 const injectVT=h=>{const tag='<script>'+VT+'<\/script>';for(const re of[/<head[^>]*>/i,/<html[^>]*>/i,/^\s*<!doctype[^>]*>/i])if(re.test(h))return h.replace(re,m=>m+tag);return tag+h};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// Antrean tugas tanpa timer: tidak diperlambat Chrome saat tab di latar belakang (setTimeout bisa jadi 1 dtk sampai 1 menit).
+const yieldTask=(()=>{const ch=new MessageChannel(),q=[];ch.port1.onmessage=()=>{const f=q.shift();f&&f()};return()=>new Promise(r=>{q.push(r);ch.port2.postMessage(0)})})();
+const nap=ms=>document.visibilityState==='visible'?sleep(ms):yieldTask();
 const CSSF={cinematic:'contrast(1.1) saturate(1.1) sepia(.12)',vivid:'contrast(1.1) saturate(1.5)',warm:'sepia(.25) saturate(1.1)',cool:'hue-rotate(15deg) saturate(1.05)',vintage:'sepia(.45) contrast(.95)',bw:'grayscale(1) contrast(1.15)',dream:'brightness(1.05) saturate(1.25) contrast(.95)',neon:'contrast(1.2) saturate(1.8)'};
 
 const toDataURL=blob=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(blob)});
 const urlCache=new Map(),urlPending=new Set();
 function wantUrl(u){if(!u||u.startsWith('data:')||urlCache.has(u)||urlPending.has(u))return;urlPending.add(u);
  fetch(u).then(r=>r.blob()).then(toDataURL).then(d=>urlCache.set(u,d)).catch(()=>urlCache.set(u,null)).finally(()=>urlPending.delete(u))}
-const settleUrls=async()=>{for(let i=0;i<200&&urlPending.size;i++)await sleep(50)};
+const settleUrls=async()=>{for(let i=0;i<200&&urlPending.size;i++)await nap(50)};
 const inlineUrls=s=>s.replace(/url\(\s*["']?([^"')]+)["']?\s*\)/g,(m,u)=>{if(u.startsWith('data:')||u.startsWith('#'))return m;const c=urlCache.get(u);if(c)return 'url("'+c+'")';if(c===undefined)wantUrl(u);return 'none'===u?m:m});
 
 // Kumpulkan @font-face (inline data URI) supaya font web ikut ke frame.
@@ -2056,7 +2060,7 @@ async function openPage({html,W,H,cfg,D,fxSrc}){
  await new Promise(r=>{fr.onload=r;fr.srcdoc=injectVT(html)});
  const w=fr.contentWindow,d=fr.contentDocument;
  try{await Promise.race([w.document.fonts.ready,sleep(4000)])}catch{}
- await sleep(150);
+ await nap(150);for(let k=0;k<3;k++)await yieldTask();
  w.eval(fxSrc+`;VMFX.install(${JSON.stringify(cfg)},${D})`);
  const fontCss=await collectFonts(d).catch(()=>'');
  const snap=makeSnapshot(w,d,W,H,fontCss);
@@ -2106,11 +2110,11 @@ async function renderVideo(o,onProgress,shouldCancel){
  const W=o.width&~1,H=o.height&~1,fps=o.fps,D=o.duration,total=Math.round(D*fps);
  const bitrate=Math.max(1e6,Math.min(60e6,Math.round(W*H*fps*o.bpp)));
  const codec=await pickCodec(W,H,fps,bitrate);
- let page=null,enc=null,fail=null;
+ let page=null,enc=null,fail=null,wake=null;const stage=o.onStage||(()=>{});
  try{
-  page=await openPage({html:o.html,W,H,cfg:o.cfg,D,fxSrc:o.fxSrc});
+  stage('menyiapkan halaman…');page=await openPage({html:o.html,W,H,cfg:o.cfg,D,fxSrc:o.fxSrc});
   const target=new Mp4Muxer.ArrayBufferTarget(),muxer=new Mp4Muxer.Muxer({target,video:{codec:codec.mux,width:W,height:H,frameRate:fps},fastStart:'in-memory'});
-  enc=new VideoEncoder({output:(c,m)=>muxer.addVideoChunk(c,m),error:e=>{fail=e}});enc.configure(codec.cfg);
+  enc=new VideoEncoder({output:(c,m)=>muxer.addVideoChunk(c,m),error:e=>{fail=e;wake&&wake()}});enc.configure(codec.cfg);
   const fx=makeFx(W,H,o.fx,D);
   // pemanasan: render frame 0 sekali agar gambar/font eksternal terunduh
   page.setTime(0);page.snap();await settleUrls();
@@ -2121,10 +2125,10 @@ async function renderVideo(o,onProgress,shouldCancel){
    const img=await svgToImage(page.snap()),cv=fx.render(img,t);
    const vf=new VideoFrame(cv,{timestamp:Math.round(i*1e6/fps),duration:Math.round(1e6/fps)});
    enc.encode(vf,{keyFrame:i%(fps*2)===0});vf.close();
-   while(enc.encodeQueueSize>4){await sleep(4);if(fail)throw fail}
-   if(i%2===1||i===total-1){onProgress((i+1)/total,(performance.now()-t0)/(i+1)*(total-i-1)/1000);await new Promise(r=>setTimeout(r,0))}
+   while(enc.encodeQueueSize>4){await new Promise(r=>{wake=r;enc.addEventListener('dequeue',r,{once:true})});wake=null;if(fail)throw fail}
+   if(i%2===1||i===total-1){onProgress((i+1)/total,(performance.now()-t0)/(i+1)*(total-i-1)/1000);await yieldTask()}
   }
-  await enc.flush();muxer.finalize();
+  stage('menutup video…');await enc.flush();stage('menyusun file…');await yieldTask();muxer.finalize();
   return {blob:new Blob([target.buffer],{type:'video/mp4'}),codec:codec.codec,W,H,bitrate,}
  }finally{try{enc&&enc.state!=='closed'&&enc.close()}catch{}page&&page.close()}}
 </script>
@@ -2191,7 +2195,11 @@ document.querySelectorAll('input,select,textarea').forEach(x=>x.addEventListener
 new ResizeObserver(fit).observe($('stagewrap'));addEventListener('resize',fit);
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('.grp').forEach(x=>x.classList.toggle('show',x.id===b.dataset.g));document.querySelector('.scroll').scrollTop=0});
 // ---- render ----
-let running=false,cancelFlag=false,lock=null,last=null;
+let running=false,cancelFlag=false,lock=null,last=null,lastTick=0;
+const stageTxt=(i,N,t)=>{lastTick=Date.now();$('pt').textContent=(N>1?`Video ${i+1}/${N} · `:'')+t;$('pr').textContent=''};
+// Jaga tab tetap berjalan normal saat di latar belakang: nada 40 Hz yang nyaris tak terdengar (Chrome tidak memperlambat tab yang memutar audio).
+const keep={ctx:null,osc:null,start(){if(!$('keepalive').checked)return;try{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;this.ctx=new C();const o=this.ctx.createOscillator(),gn=this.ctx.createGain();o.frequency.value=40;gn.gain.value=.004;o.connect(gn);gn.connect(this.ctx.destination);o.start();this.osc=o;this.ctx.resume&&this.ctx.resume()}catch{}},stop(){try{this.osc&&this.osc.stop();this.ctx&&this.ctx.close()}catch{}this.ctx=this.osc=null}};
+setInterval(()=>{if(running&&lastTick&&Date.now()-lastTick>20000&&!$('pr').textContent)$('pr').textContent='menunggu browser…'},2000);
 function ui(on){$('go').style.display=on?'none':'block';$('prog').classList.toggle('on',on)}
 function say(t,err){$('res').classList.add('on');$('msg').textContent=t;$('msg').className=err?'err':'';$('play').hidden=$('save').hidden=!last;$('share').hidden=!last||!last.canShare}
 function saveBlob(blob,name){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),120000)}
@@ -2201,22 +2209,23 @@ $('go').onclick=async()=>{
  const items=multi?batch.items:[{name:g('filename')||'video',html:firstBlock(),status:'wait'}];
  running=true;batch.active=true;cancelFlag=false;ui(true);$('fill').style.width='0';$('pt').textContent='Menyiapkan…';$('pr').textContent='';
  $('res').classList.remove('on');if(last){URL.revokeObjectURL(last.url);last=null}items.forEach(i=>{i.status='wait';i.err='';i.url=''});if(multi)drawBatch();
- try{lock=await navigator.wakeLock?.request('screen')}catch{}
+ keep.start();try{navigator.wakeLock?.request('screen').then(l=>{lock=l}).catch(()=>{})}catch{}
+ const pf=stage.querySelector('iframe');if(pf){pf.dataset.src='';pf.srcdoc='<body style="margin:0;height:100vh;background:#0b0d12;color:#8a93a6;display:grid;place-items:center;font:3vmin system-ui">Merender…</body>'}
  let ok=0,fail=0,lastErr='';const N=items.length;
  for(let i=0;i<N;i++){
-  const it=items[i];if(cancelFlag)break;it.status='run';if(multi)drawBatch();
+  const it=items[i];if(cancelFlag)break;it.status='run';if(multi)drawBatch();stageTxt(i,N,'menyiapkan…');
   try{
    if(!it.html||!it.html.includes('<'))throw new Error('Kode HTML kosong.');
-   const r=await renderVideo({html:it.html,width:w,height:h,fps:n('fps'),duration:Math.min(120,Math.max(1,n('duration')||5)),bpp:n('quality'),cfg:cfg(),fx:fxv(),fxSrc:FXSRC},
-    (p,eta)=>{$('fill').style.width=((i+p)/N*100)+'%';$('pt').textContent=(N>1?`Video ${i+1}/${N} · `:'')+Math.round(p*100)+'%';$('pr').textContent='sisa '+fmt(eta)},()=>cancelFlag);
+   const r=await renderVideo({html:it.html,width:w,height:h,fps:n('fps'),duration:Math.min(120,Math.max(1,n('duration')||5)),bpp:n('quality'),cfg:cfg(),fx:fxv(),fxSrc:FXSRC,onStage:t=>stageTxt(i,N,t)},
+    (p,eta)=>{lastTick=Date.now();document.title=Math.round((i+p)/N*100)+'% · HTML ke Video';$('fill').style.width=((i+p)/N*100)+'%';$('pt').textContent=(N>1?`Video ${i+1}/${N} · `:'')+Math.round(p*100)+'%';$('pr').textContent='sisa '+fmt(eta)},()=>cancelFlag);
    const fname=safe(it.name)+'.mp4';if(last)URL.revokeObjectURL(last.url);
    last={blob:r.blob,url:URL.createObjectURL(r.blob),name:fname,info:`${r.W}×${r.H} · ${(r.blob.size/1048576).toFixed(1)} MB · ${r.codec}`};
    try{last.canShare=!!(navigator.canShare&&navigator.canShare({files:[new File([r.blob],fname,{type:'video/mp4'})]}))}catch{}
    if(auto)saveBlob(r.blob,fname);else if(multi)it.url=URL.createObjectURL(r.blob);
-   it.status='done';ok++;if(multi)drawBatch();if(auto&&i<N-1)await new Promise(r=>setTimeout(r,500));
+   it.status='done';ok++;if(multi)drawBatch();if(auto&&i<N-1)await yieldTask();
   }catch(e){if(e.cancelled){it.status='cancel';break}it.status='fail';it.err=e.message||String(e);lastErr=it.err;fail++;console.error(e);if(multi)drawBatch()}
  }
- batch.active=false;running=false;ui(false);try{lock&&lock.release()}catch{}lock=null;if(multi)drawBatch();
+ batch.active=false;running=false;ui(false);keep.stop();try{lock&&lock.release()}catch{}lock=null;if(multi)drawBatch();document.title=ok&&!cancelFlag?'✅ Selesai · HTML ke Video':'HTML ke Video';preview();
  if(cancelFlag)say('Render dibatalkan.'+(ok?` ${ok} video selesai.`:''),false);
  else if(!ok)say('Gagal: '+lastErr,true);
  else say((N>1?`Batch selesai: ${ok} berhasil${fail?`, ${fail} gagal`:''}. Terakhir: `:'Selesai · ')+last.info+(auto?' · tersimpan di Download':''),false)};
@@ -2224,6 +2233,6 @@ $('play').onclick=()=>{if(!last)return;$('vid').src=last.url;$('modal').hidden=f
 $('mclose').onclick=()=>{$('vid').pause();$('modal').hidden=true};
 $('save').onclick=()=>last&&saveBlob(last.blob,last.name);
 $('share').onclick=async()=>{try{await navigator.share({files:[new File([last.blob],last.name,{type:'video/mp4'})]})}catch{}};
-document.addEventListener('visibilitychange',async()=>{if(running&&document.visibilityState==='visible'){try{lock=await navigator.wakeLock?.request('screen')}catch{}}});
+document.addEventListener('visibilitychange',()=>{if(running&&document.visibilityState==='visible'){try{navigator.wakeLock?.request('screen').then(l=>{lock=l}).catch(()=>{})}catch{}}});
 drawBatch();preview();
 </script></body></html>
