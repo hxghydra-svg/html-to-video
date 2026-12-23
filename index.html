@@ -110,6 +110,7 @@ input[type=checkbox]{width:19px;height:19px;accent-color:var(--ac)}
  <div class="two" id="customRes" hidden><label>Lebar (px)<input id="cw" type="number" value="1920" min="64" max="7680" inputmode="numeric"></label><label>Tinggi (px)<input id="ch" type="number" value="1080" min="64" max="4320" inputmode="numeric"></label></div>
  <p class="note" id="resNote"></p>
  <label>Kualitas<select id="quality"><option value="0.07">Hemat (file kecil)</option><option value="0.12">Seimbang</option><option value="0.2" selected>Tinggi</option><option value="0.35">Maksimal</option></select></label>
+ <div class="two"><label>Bitrate (Mbps)<input id="mbps" type="number" min="1" max="200" step="1" placeholder="Otomatis" inputmode="decimal"></label><label class="ck" style="margin-top:20px"><input id="cbr" type="checkbox" checked>Bitrate tetap (CBR)</label></div>
  <label>Nama file<input id="filename" type="text" value="video" autocapitalize="off"></label>
  <label class="ck"><input id="auto" type="checkbox" checked>Simpan otomatis ke folder Download</label>
  <label class="ck"><input id="keepalive" type="checkbox" checked>Jaga tetap berjalan di latar belakang</label>
@@ -2098,18 +2099,18 @@ function makeFx(W,H,f,D){
   return src}}}
 
 // ===== ENCODER =====
-async function pickCodec(W,H,fps,bitrate){
+async function pickCodec(W,H,fps,bitrate,cbr){
  if(!('VideoEncoder' in window))throw new Error('Browser ini belum mendukung WebCodecs. Pakai Chrome Android versi terbaru.');
  const mbps=Math.ceil(W/16)*Math.ceil(H/16)*fps,lvl=mbps<=108000?'1f':mbps<=245760?'28':mbps<=522240?'2a':mbps<=983040?'33':'34',vl=W*H<=2228224?'41':W*H<=8912896&&mbps<=2e6?'51':'52';
  const list=[['avc','avc1.6400'+lvl],['avc','avc1.4d00'+lvl],['avc','avc1.4200'+lvl],['vp9','vp09.00.'+vl+'.08'],['vp9','vp09.00.10.08']];
- for(const [mux,codec] of list){const cfg={codec,width:W,height:H,bitrate,framerate:fps,...(mux==='avc'?{avc:{format:'avc'}}:{})};
-  try{const r=await VideoEncoder.isConfigSupported(cfg);if(r.supported)return {mux,cfg:r.config,codec}}catch{}}
+ for(const mode of cbr?['constant',null]:[null])for(const [mux,codec] of list){const cfg={codec,width:W,height:H,bitrate,framerate:fps,latencyMode:'quality',...(mode?{bitrateMode:mode}:{}),...(mux==='avc'?{avc:{format:'avc'}}:{})};
+  try{const r=await VideoEncoder.isConfigSupported(cfg);if(r.supported)return {mux,cfg:r.config,codec,cbr:!!mode}}catch{}}
  throw new Error('HP ini tidak punya encoder video untuk resolusi '+W+'×'+H+'. Coba resolusi lebih kecil.')}
 
 async function renderVideo(o,onProgress,shouldCancel){
  const W=o.width&~1,H=o.height&~1,fps=o.fps,D=o.duration,total=Math.round(D*fps);
- const bitrate=Math.max(1e6,Math.min(60e6,Math.round(W*H*fps*o.bpp)));
- const codec=await pickCodec(W,H,fps,bitrate);
+ const bitrate=o.bitrateMbps>0?Math.round(Math.min(200,o.bitrateMbps)*1e6):Math.max(1e6,Math.min(60e6,Math.round(W*H*fps*o.bpp)));
+ const codec=await pickCodec(W,H,fps,bitrate,!!o.cbr);
  let page=null,enc=null,fail=null,wake=null;const stage=o.onStage||(()=>{});
  try{
   stage('menyiapkan halaman…');page=await openPage({html:o.html,W,H,cfg:o.cfg,D,fxSrc:o.fxSrc});
@@ -2129,7 +2130,7 @@ async function renderVideo(o,onProgress,shouldCancel){
    if(i%2===1||i===total-1){onProgress((i+1)/total,(performance.now()-t0)/(i+1)*(total-i-1)/1000);await yieldTask()}
   }
   stage('menutup video…');await enc.flush();stage('menyusun file…');await yieldTask();muxer.finalize();
-  return {blob:new Blob([target.buffer],{type:'video/mp4'}),codec:codec.codec,W,H,bitrate,}
+  return {blob:new Blob([target.buffer],{type:'video/mp4'}),codec:codec.codec,W,H,bitrate,cbr:codec.cbr,mbpsTarget:bitrate/1e6,mbpsActual:(target.buffer.byteLength*8/D/1e6)}
  }finally{try{enc&&enc.state!=='closed'&&enc.close()}catch{}page&&page.close()}}
 </script>
 <script>
@@ -2180,7 +2181,7 @@ function fit(){const w=$('stagewrap'),[W,H]=getRes(),aw=w.clientWidth,ah=w.clien
  stage.style.width=sw+'px';stage.style.height=sh+'px';const fr=stage.querySelector('iframe');if(fr)fr.style.transform='scale('+(sw/W)+')'}
 function preview(){
  const[w,h]=getRes(),f=fxv();$('cRes').textContent=w+'×'+h;$('cFps').textContent=g('fps')+' fps';$('cDur').textContent=g('duration')+' dtk';
- $('resNote').textContent='Hasil: '+w+' × '+h+' px';$('customRes').hidden=g('ratio')!=='custom';$('size').disabled=g('ratio')==='custom';
+ {const bp=n('mbps')>0?Math.min(200,n('mbps')):Math.max(1,Math.min(60,w*h*n('fps')*n('quality')/1e6));$('resNote').textContent='Hasil: '+w+' × '+h+' px · target bitrate '+bp.toFixed(0)+' Mbps'+($('cbr').checked?' (tetap)':' (variabel)')}$('customRes').hidden=g('ratio')!=='custom';$('size').disabled=g('ratio')==='custom';
  let fr=stage.querySelector('iframe');if(!fr){fr=document.createElement('iframe');fr.setAttribute('sandbox','allow-scripts');stage.appendChild(fr)}
  fr.style.width=w+'px';fr.style.height=h+'px';fit();
  fr.style.filter=[CSSF[f.grade]||'',f.glow?'brightness(1.05)':'',f.blur?'blur('+f.blur*.3+'px)':''].join(' ').trim()||'none';
@@ -2216,10 +2217,10 @@ $('go').onclick=async()=>{
   const it=items[i];if(cancelFlag)break;it.status='run';if(multi)drawBatch();stageTxt(i,N,'menyiapkan…');
   try{
    if(!it.html||!it.html.includes('<'))throw new Error('Kode HTML kosong.');
-   const r=await renderVideo({html:it.html,width:w,height:h,fps:n('fps'),duration:Math.min(120,Math.max(1,n('duration')||5)),bpp:n('quality'),cfg:cfg(),fx:fxv(),fxSrc:FXSRC,onStage:t=>stageTxt(i,N,t)},
+   const r=await renderVideo({html:it.html,width:w,height:h,fps:n('fps'),duration:Math.min(120,Math.max(1,n('duration')||5)),bpp:n('quality'),bitrateMbps:n('mbps')||0,cbr:$('cbr').checked,cfg:cfg(),fx:fxv(),fxSrc:FXSRC,onStage:t=>stageTxt(i,N,t)},
     (p,eta)=>{lastTick=Date.now();document.title=Math.round((i+p)/N*100)+'% · HTML ke Video';$('fill').style.width=((i+p)/N*100)+'%';$('pt').textContent=(N>1?`Video ${i+1}/${N} · `:'')+Math.round(p*100)+'%';$('pr').textContent='sisa '+fmt(eta)},()=>cancelFlag);
    const fname=safe(it.name)+'.mp4';if(last)URL.revokeObjectURL(last.url);
-   last={blob:r.blob,url:URL.createObjectURL(r.blob),name:fname,info:`${r.W}×${r.H} · ${(r.blob.size/1048576).toFixed(1)} MB · ${r.codec}`};
+   last={blob:r.blob,url:URL.createObjectURL(r.blob),name:fname,info:`${r.W}×${r.H} · ${(r.blob.size/1048576).toFixed(1)} MB · ${r.codec} · ${r.mbpsActual.toFixed(1)} Mbps (target ${r.mbpsTarget.toFixed(0)}${r.cbr?', CBR':''})`+(r.mbpsActual<r.mbpsTarget*.6?' · encoder menghemat bitrate':'')};
    try{last.canShare=!!(navigator.canShare&&navigator.canShare({files:[new File([r.blob],fname,{type:'video/mp4'})]}))}catch{}
    if(auto)saveBlob(r.blob,fname);else if(multi)it.url=URL.createObjectURL(r.blob);
    it.status='done';ok++;if(multi)drawBatch();if(auto&&i<N-1)await yieldTask();
